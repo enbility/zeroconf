@@ -3,6 +3,7 @@ package zeroconf
 import (
 	"context"
 	"log"
+	"sync"
 	"testing"
 	"time"
 )
@@ -181,22 +182,45 @@ func TestSubtype(t *testing.T) {
 		initialQueryInterval = 100 * time.Millisecond
 		cleanupFreq = 100 * time.Millisecond
 
+		// Browse blocks until its context ends, run browsers in the background
+		var wg sync.WaitGroup
+		defer wg.Wait()
+		browse := func(ctx context.Context, entries, expired chan *ServiceEntry) {
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				if err := Browse(ctx, mdnsService, mdnsDomain, entries, expired); err != nil {
+					t.Errorf("Expected browse success, but got %v", err)
+				}
+			}()
+		}
+
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		defer cancel()
 		startMDNS(t, mdnsPort, mdnsName, mdnsSubtype, mdnsDomain)
 
-		entries := make(chan *ServiceEntry, 100)
-		expired := make(chan *ServiceEntry, 100)
-		if err := Browse(ctx, mdnsService, mdnsDomain, entries, expired); err != nil {
-			t.Fatalf("Expected browse success, but got %v", err)
+		receive := func(ch chan *ServiceEntry, what string) *ServiceEntry {
+			select {
+			case e := <-ch:
+				return e
+			case <-ctx.Done():
+				t.Fatalf("timed out waiting for %s", what)
+				return nil
+			}
 		}
 
-		<-ctx.Done()
-		if len(entries) < 2 {
-			t.Fatalf("Expected to have received at least 2 entries, but got %d", len(entries))
-		}
-		res1 := <-entries
-		res2 := <-entries
+		entries := make(chan *ServiceEntry, 100)
+		expired := make(chan *ServiceEntry, 100)
+		browse(ctx, entries, expired)
+
+		res1 := receive(entries, "first entry")
+		receive(expired, "entry to expire")
+
+		// the server stops announcing after ~2s and the next query of the browser may be due
+		// after the deadline: a query from a second browser makes the server multicast its answer now
+		browse(ctx, make(chan *ServiceEntry, 100), make(chan *ServiceEntry, 100))
+
+		res2 := receive(entries, "entry after expiry")
 		if res1.ServiceInstanceName() != res2.ServiceInstanceName() {
 			t.Fatalf("expected the two entries to be identical")
 		}
