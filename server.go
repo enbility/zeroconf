@@ -179,6 +179,15 @@ func RegisterProxy(instance, service, domain string, port int, host string, ips 
 	return s, nil
 }
 
+// txtStrings returns the TXT record strings. RFC 6763 6.1: an empty TXT record
+// must contain a single zero-length string.
+func txtStrings(text []string) []string {
+	if len(text) == 0 {
+		return []string{""}
+	}
+	return text
+}
+
 const (
 	qClassCacheFlush uint16 = 1 << 15
 )
@@ -472,7 +481,7 @@ func (s *Server) composeBrowsingAnswers(resp *dns.Msg, ifIndex int) {
 			Class:  dns.ClassINET,
 			Ttl:    s.ttl,
 		},
-		Txt: s.service.Text,
+		Txt: txtStrings(s.service.Text),
 	}
 	srv := &dns.SRV{
 		Hdr: dns.RR_Header{
@@ -525,7 +534,7 @@ func (s *Server) composeLookupAnswers(resp *dns.Msg, ttl uint32, ifIndex int, fl
 			Class:  dns.ClassINET | qClassCacheFlush,
 			Ttl:    ttl,
 		},
-		Txt: s.service.Text,
+		Txt: txtStrings(s.service.Text),
 	}
 	dnssd := &dns.PTR{
 		Hdr: dns.RR_Header{
@@ -603,7 +612,7 @@ func (s *Server) probe() {
 			Class:  dns.ClassINET,
 			Ttl:    s.ttl,
 		},
-		Txt: s.service.Text,
+		Txt: txtStrings(s.service.Text),
 	}
 	q.Ns = []dns.RR{srv, txt}
 
@@ -675,7 +684,7 @@ func (s *Server) announceText() {
 			Class:  dns.ClassINET | qClassCacheFlush,
 			Ttl:    s.ttl,
 		},
-		Txt: s.service.Text,
+		Txt: txtStrings(s.service.Text),
 	}
 
 	resp.Answer = []dns.RR{txt}

@@ -589,6 +589,26 @@ func TestServer_HandleQuestion(t *testing.T) {
 		}
 	})
 
+	t.Run("empty TXT record", func(t *testing.T) {
+		s := createTestServer()
+		s.service.Text = nil
+		resp := &dns.Msg{}
+		q := dns.Question{Name: s.service.ServiceInstanceName(), Qtype: dns.TypeTXT}
+
+		if err := s.handleQuestion(q, resp, &dns.Msg{}, 1); err != nil {
+			t.Fatalf("handleQuestion failed: %v", err)
+		}
+		for _, rr := range resp.Answer {
+			if txt, ok := rr.(*dns.TXT); ok {
+				if len(txt.Txt) != 1 || txt.Txt[0] != "" {
+					t.Errorf("Expected a single empty TXT string, got %q", txt.Txt)
+				}
+				return
+			}
+		}
+		t.Error("Expected TXT answer")
+	})
+
 	t.Run("subtype query", func(t *testing.T) {
 		s := createTestServer()
 		s.service.Subtypes = []string{"_printer"}
