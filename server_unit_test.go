@@ -1006,3 +1006,66 @@ func TestMergeInterfaces_FullOverlap(t *testing.T) {
 		t.Fatalf("expected eth0 and wlan0, got %v", names)
 	}
 }
+
+// TestServer_Probe_RenamesOnConflict verifies RFC6762 8.1 probing: ANY probes, and a rename when another host answers for the name.
+func TestServer_Probe_RenamesOnConflict(t *testing.T) {
+	mockIPv4 := mocks.NewMockPacketConn(t)
+
+	probes := make(chan *dns.Msg, 16)
+	mockIPv4.EXPECT().WriteTo(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(
+		func(b []byte, ifIndex int, dst net.Addr) (int, error) {
+			msg := new(dns.Msg)
+			if err := msg.Unpack(b); err == nil && !msg.Response {
+				probes <- msg
+			}
+			return len(b), nil
+		}).Maybe()
+
+	s := testServer(mockIPv4, nil, []net.Interface{{Index: 1, Name: "eth0"}})
+	s.probeConflict = make(chan struct{}, 1)
+	s.service = newServiceEntry("myservice", "_http._tcp", "local")
+	s.service.Port = 8080
+	s.service.HostName = "myhost.local."
+
+	s.setProbeName()
+	s.refCount.Add(1)
+	go s.probe()
+	defer func() {
+		close(s.shouldShutdown)
+		s.refCount.Wait()
+	}()
+
+	next := func() *dns.Msg {
+		select {
+		case msg := <-probes:
+			return msg
+		case <-time.After(5 * time.Second):
+			t.Fatal("timeout waiting for probe")
+			return nil
+		}
+	}
+
+	probe := next()
+	if q := probe.Question[0]; q.Name != "myservice._http._tcp.local." || q.Qtype != dns.TypeANY {
+		t.Fatalf("unexpected probe question %v", q)
+	}
+
+	// another host already owns the name
+	resp := new(dns.Msg)
+	resp.Response = true
+	resp.Answer = []dns.RR{&dns.SRV{
+		Hdr:    dns.RR_Header{Name: "myservice._http._tcp.local.", Rrtype: dns.TypeSRV, Class: dns.ClassINET, Ttl: 120},
+		Port:   80,
+		Target: "other.local.",
+	}}
+	_ = s.handleQuery(resp, 1, &net.UDPAddr{IP: net.ParseIP("192.168.1.50"), Port: 5353})
+
+	for {
+		if q := next().Question[0]; q.Name != "myservice._http._tcp.local." {
+			if q.Name != `myservice\ \(2\)._http._tcp.local.` {
+				t.Fatalf("expected renamed probe, got %v", q)
+			}
+			return
+		}
+	}
+}

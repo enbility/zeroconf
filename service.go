@@ -37,6 +37,12 @@ func (s *ServiceRecord) ServiceTypeName() string {
 	return s.serviceTypeName
 }
 
+// setInstance sets the instance name and the cached service instance name.
+func (s *ServiceRecord) setInstance(instance string) {
+	s.Instance = instance
+	s.serviceInstanceName = fmt.Sprintf("%s.%s", trimDot(instance), s.ServiceName())
+}
+
 // newServiceRecord constructs a ServiceRecord.
 func newServiceRecord(instance, service string, domain string) *ServiceRecord {
 	service, subtypes := parseSubtypes(service)
@@ -51,9 +57,8 @@ func newServiceRecord(instance, service string, domain string) *ServiceRecord {
 		s.Subtypes = append(s.Subtypes, fmt.Sprintf("%s._sub.%s", trimDot(subtype), s.serviceName))
 	}
 
-	// Cache service instance name
 	if instance != "" {
-		s.serviceInstanceName = fmt.Sprintf("%s.%s", trimDot(s.Instance), s.ServiceName())
+		s.setInstance(instance)
 	}
 
 	// Cache service type name domain

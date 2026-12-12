@@ -8,6 +8,7 @@ import (
 	"os"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/enbility/zeroconf/v3/api"
@@ -197,6 +198,9 @@ type Server struct {
 	refCount       sync.WaitGroup
 	isShutdown     bool
 	ttl            uint32
+
+	probeName     atomic.Pointer[string] // name being probed, nil once the name is claimed
+	probeConflict chan struct{}
 }
 
 // Constructs server structure
@@ -248,12 +252,14 @@ func newServer(ifaces []net.Interface, opts serverOpts) (*Server, error) {
 		provider:       provider,
 		ttl:            opts.ttl,
 		shouldShutdown: make(chan struct{}),
+		probeConflict:  make(chan struct{}, 1),
 	}
 
 	return s, nil
 }
 
 func (s *Server) start() {
+	s.setProbeName()
 	if s.ipv4conn != nil {
 		s.refCount.Add(1)
 		go s.recvLoop(s.ipv4conn)
@@ -273,7 +279,10 @@ func (s *Server) start() {
 // SetText updates and announces the TXT records
 func (s *Server) SetText(text []string) {
 	s.service.Text = text
-	s.announceText()
+	// while probing the name may still change; the announcement after probing carries the text
+	if s.probeName.Load() == nil {
+		s.announceText()
+	}
 }
 
 // Shutdown closes all udp connections and unregisters the service
@@ -284,8 +293,11 @@ func (s *Server) Shutdown() {
 		return
 	}
 
-	if err := s.unregister(); err != nil {
-		log.Printf("failed to unregister: %s", err)
+	// a name that is still being probed was never announced
+	if s.probeName.Load() == nil {
+		if err := s.unregister(); err != nil {
+			log.Printf("failed to unregister: %s", err)
+		}
 	}
 
 	close(s.shouldShutdown)
@@ -348,8 +360,14 @@ func (s *Server) parsePacket(packet []byte, ifIndex int, from net.Addr) error {
 
 // handleQuery is used to handle an incoming query
 func (s *Server) handleQuery(query *dns.Msg, ifIndex int, from net.Addr) error {
-	// Ignore questions with authoritative section for now
-	if len(query.Ns) > 0 {
+	// RFC6762 8.1: answer nothing while probing, and treat any response with a record for the name as a conflict
+	if name := s.probeName.Load(); name != nil {
+		if query.Response && (hasName(query.Answer, *name) || hasName(query.Extra, *name)) {
+			select {
+			case s.probeConflict <- struct{}{}:
+			default:
+			}
+		}
 		return nil
 	}
 
@@ -576,36 +594,8 @@ func (s *Server) serviceTypeName(resp *dns.Msg, ttl uint32) {
 }
 
 // Perform probing & announcement
-// TODO: implement a proper probing & conflict resolution
 func (s *Server) probe() {
 	defer s.refCount.Done()
-
-	q := new(dns.Msg)
-	q.SetQuestion(s.service.ServiceInstanceName(), dns.TypePTR)
-	q.RecursionDesired = false
-
-	srv := &dns.SRV{
-		Hdr: dns.RR_Header{
-			Name:   s.service.ServiceInstanceName(),
-			Rrtype: dns.TypeSRV,
-			Class:  dns.ClassINET,
-			Ttl:    s.ttl,
-		},
-		Priority: 0,
-		Weight:   0,
-		Port:     uint16(s.service.Port),
-		Target:   s.service.HostName,
-	}
-	txt := &dns.TXT{
-		Hdr: dns.RR_Header{
-			Name:   s.service.ServiceInstanceName(),
-			Rrtype: dns.TypeTXT,
-			Class:  dns.ClassINET,
-			Ttl:    s.ttl,
-		},
-		Txt: s.service.Text,
-	}
-	q.Ns = []dns.RR{srv, txt}
 
 	// Wait for a random duration uniformly distributed between 0 and 250 ms
 	// before sending the first probe packet.
@@ -616,17 +606,34 @@ func (s *Server) probe() {
 	case <-s.shouldShutdown:
 		return
 	}
-	for i := 0; i < 3; i++ {
-		if err := s.multicastResponse(q, 0); err != nil {
-			log.Println("[ERR] zeroconf: failed to send probe:", err.Error())
-		}
-		timer.Reset(250 * time.Millisecond)
-		select {
-		case <-timer.C:
-		case <-s.shouldShutdown:
+
+	// RFC6762 9 and RFC6763 appendix D: on conflict rename to "Name (2)", "Name (3)", ... and probe again
+	base := s.service.Instance
+	for n := 2; ; n++ {
+		conflict, ok := s.sendProbes(timer)
+		if !ok {
 			return
 		}
+		if !conflict {
+			break
+		}
+
+		name := fmt.Sprintf("%s (%d)", base, n)
+		log.Printf("[INFO] zeroconf: name %q already in use, renaming to %q", s.service.Instance, name)
+		s.service.setInstance(name)
+		s.setProbeName()
+
+		// RFC6762 8.1: after 15 conflicts wait at least five seconds before each further probe
+		if conflicts := n - 1; conflicts >= 15 {
+			timer.Reset(5 * time.Second)
+			select {
+			case <-timer.C:
+			case <-s.shouldShutdown:
+				return
+			}
+		}
 	}
+	s.probeName.Store(nil)
 
 	// From RFC6762
 	//    The Multicast DNS responder MUST send at least two unsolicited
@@ -661,6 +668,92 @@ func (s *Server) probe() {
 		}
 		timeout *= 2
 	}
+}
+
+// sendProbes sends three probes for the instance name 250 ms apart. It reports
+// whether another host answered for the name, and false if the server shut down.
+func (s *Server) sendProbes(timer *time.Timer) (bool, bool) {
+	// discard a conflict reported for the previous name
+	select {
+	case <-s.probeConflict:
+	default:
+	}
+
+	// RFC6762 8.1: probes ask for ANY and carry the proposed records in the authority section
+	q := new(dns.Msg)
+	q.SetQuestion(s.service.ServiceInstanceName(), dns.TypeANY)
+	q.RecursionDesired = false
+
+	srv := &dns.SRV{
+		Hdr: dns.RR_Header{
+			Name:   s.service.ServiceInstanceName(),
+			Rrtype: dns.TypeSRV,
+			Class:  dns.ClassINET,
+			Ttl:    s.ttl,
+		},
+		Priority: 0,
+		Weight:   0,
+		Port:     uint16(s.service.Port),
+		Target:   s.service.HostName,
+	}
+	txt := &dns.TXT{
+		Hdr: dns.RR_Header{
+			Name:   s.service.ServiceInstanceName(),
+			Rrtype: dns.TypeTXT,
+			Class:  dns.ClassINET,
+			Ttl:    s.ttl,
+		},
+		Txt: s.service.Text,
+	}
+	q.Ns = []dns.RR{srv, txt}
+
+	for i := 0; i < 3; i++ {
+		if err := s.multicastResponse(q, 0); err != nil {
+			log.Println("[ERR] zeroconf: failed to send probe:", err.Error())
+		}
+		timer.Reset(250 * time.Millisecond)
+		select {
+		case <-timer.C:
+		case <-s.shouldShutdown:
+			return false, false
+		}
+		select {
+		case <-s.probeConflict:
+			return true, true
+		default:
+		}
+	}
+	return false, true
+}
+
+// setProbeName marks the current instance name as being probed.
+func (s *Server) setProbeName() {
+	name := canonicalName(s.service.ServiceInstanceName())
+	s.probeName.Store(&name)
+}
+
+// hasName reports whether any record is owned by name.
+func hasName(rrs []dns.RR, name string) bool {
+	for _, rr := range rrs {
+		if strings.EqualFold(rr.Header().Name, name) {
+			return true
+		}
+	}
+	return false
+}
+
+// canonicalName returns name in the escaped presentation format of received messages.
+func canonicalName(name string) string {
+	buf := make([]byte, 256)
+	off, err := dns.PackDomainName(name, buf, 0, nil, false)
+	if err != nil {
+		return name
+	}
+	res, _, err := dns.UnpackDomainName(buf[:off], 0)
+	if err != nil {
+		return name
+	}
+	return res
 }
 
 // announceText sends a Text announcement with cache flush enabled
