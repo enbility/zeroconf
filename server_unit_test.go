@@ -1006,3 +1006,40 @@ func TestMergeInterfaces_FullOverlap(t *testing.T) {
 		t.Fatalf("expected eth0 and wlan0, got %v", names)
 	}
 }
+
+// TestServer_HandleQuery_AggregatesMulticast verifies RFC6762 6: one multicast response per query, without duplicate records.
+func TestServer_HandleQuery_AggregatesMulticast(t *testing.T) {
+	mockIPv4 := mocks.NewMockPacketConn(t)
+
+	var sent []*dns.Msg
+	mockIPv4.EXPECT().WriteTo(mock.Anything, mock.Anything, mock.Anything).RunAndReturn(
+		func(b []byte, ifIndex int, dst net.Addr) (int, error) {
+			msg := new(dns.Msg)
+			if err := msg.Unpack(b); err != nil {
+				t.Errorf("failed to unpack response: %v", err)
+			}
+			sent = append(sent, msg)
+			return len(b), nil
+		}).Maybe()
+
+	s := testServer(mockIPv4, nil, []net.Interface{{Index: 1, Name: "eth0"}})
+	s.service = newServiceEntry("myservice", "_http._tcp", "local")
+	s.service.Port = 8080
+	s.service.HostName = "myhost.local."
+	s.service.AddrIPv4 = []net.IP{net.ParseIP("192.168.1.100")}
+
+	query := new(dns.Msg)
+	q := dns.Question{Name: s.service.ServiceName(), Qtype: dns.TypePTR, Qclass: dns.ClassINET}
+	query.Question = []dns.Question{q, q, q, q, q}
+
+	if err := s.handleQuery(query, 1, &net.UDPAddr{IP: net.ParseIP("192.168.1.50"), Port: 5353}); err != nil {
+		t.Fatalf("handleQuery failed: %v", err)
+	}
+
+	if len(sent) != 1 {
+		t.Fatalf("expected 1 multicast response, got %d", len(sent))
+	}
+	if len(sent[0].Answer) != 1 {
+		t.Errorf("expected 1 PTR answer, got %v", sent[0].Answer)
+	}
+}

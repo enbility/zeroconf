@@ -6,6 +6,7 @@ import (
 	"math/rand"
 	"net"
 	"os"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -355,15 +356,13 @@ func (s *Server) handleQuery(query *dns.Msg, ifIndex int, from net.Addr) error {
 
 	// Handle each question
 	var err error
-	for _, q := range query.Question {
-		resp := dns.Msg{}
-		resp.SetReply(query)
-		resp.Compress = true
-		resp.RecursionDesired = false
-		resp.Authoritative = true
-		resp.Question = nil // RFC6762 section 6 "responses MUST NOT contain any questions"
-		resp.Answer = []dns.RR{}
-		resp.Extra = []dns.RR{}
+	// RFC6762 6: aggregate the multicast answers to all questions into one response
+	multicast := newResponse(query)
+	for i, q := range query.Question {
+		if slices.Contains(query.Question[:i], q) {
+			continue
+		}
+		resp := newResponse(query)
 		if err = s.handleQuestion(q, &resp, query, ifIndex); err != nil {
 			// log.Printf("[ERR] zeroconf: failed to handle question %v: %v", q, err)
 			continue
@@ -379,14 +378,30 @@ func (s *Server) handleQuery(query *dns.Msg, ifIndex int, from net.Addr) error {
 				err = e
 			}
 		} else {
-			// Send mulicast
-			if e := s.multicastResponse(&resp, ifIndex); e != nil {
-				err = e
-			}
+			multicast.Answer = append(multicast.Answer, resp.Answer...)
+			multicast.Extra = append(multicast.Extra, resp.Extra...)
+		}
+	}
+
+	if len(multicast.Answer) > 0 {
+		if e := s.multicastResponse(&multicast, ifIndex); e != nil {
+			err = e
 		}
 	}
 
 	return err
+}
+
+func newResponse(query *dns.Msg) dns.Msg {
+	resp := dns.Msg{}
+	resp.SetReply(query)
+	resp.Compress = true
+	resp.RecursionDesired = false
+	resp.Authoritative = true
+	resp.Question = nil // RFC6762 section 6 "responses MUST NOT contain any questions"
+	resp.Answer = []dns.RR{}
+	resp.Extra = []dns.RR{}
+	return resp
 }
 
 // RFC6762 7.1. Known-Answer Suppression
