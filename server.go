@@ -795,6 +795,8 @@ func (s *Server) multicastResponse(msg *dns.Msg, ifIndex int) error {
 		for _, idx := range indices {
 			if _, err := s.ipv4conn.WriteTo(buf, idx, ipv4Addr); err != nil {
 				s.ipv4Mgr.MarkFailed(idx, err)
+			} else {
+				s.ipv4Mgr.MarkSent(idx)
 			}
 		}
 	}
@@ -810,6 +812,8 @@ func (s *Server) multicastResponse(msg *dns.Msg, ifIndex int) error {
 		for _, idx := range indices {
 			if _, err := s.ipv6conn.WriteTo(buf, idx, ipv6Addr); err != nil {
 				s.ipv6Mgr.MarkFailed(idx, err)
+			} else {
+				s.ipv6Mgr.MarkSent(idx)
 			}
 		}
 	}

@@ -1,7 +1,9 @@
 package zeroconf
 
 import (
+	"errors"
 	"net"
+	"os"
 	"sync"
 	"time"
 )
@@ -13,6 +15,9 @@ const (
 	backoffSecond = 5 * time.Second  // Second retry: moderate delay
 	backoffMax    = 30 * time.Second // Subsequent retries: avoid thrashing
 )
+
+// maxWriteTimeouts is the number of consecutive timed out writes before an interface backs off
+const maxWriteTimeouts = 3
 
 // failureState tracks failure history for adaptive backoff.
 type failureState struct {
@@ -31,6 +36,7 @@ type InterfaceManager struct {
 	mu        sync.RWMutex
 	active    map[int]string           // ifIndex -> name (currently usable)
 	failures  map[string]*failureState // name -> failure tracking (adaptive backoff)
+	timeouts  map[int]int              // ifIndex -> consecutive timed out writes
 	requested []string                 // Mode selector:
 	//   nil     = dynamic mode (accept any multicast interface)
 	//   non-nil = explicit mode (only names in this slice)
@@ -46,6 +52,7 @@ func NewInterfaceManager(initial []net.Interface, requested []string) *Interface
 	m := &InterfaceManager{
 		active:    make(map[int]string, len(initial)),
 		failures:  make(map[string]*failureState),
+		timeouts:  make(map[int]int),
 		requested: requested,
 	}
 	for _, iface := range initial {
@@ -80,12 +87,21 @@ func (m *InterfaceManager) ActiveIndices() []int {
 //
 // Returns true if the error indicated the interface is gone.
 func (m *InterfaceManager) MarkFailed(ifIndex int, err error) bool {
-	if !isInterfaceGone(err) {
+	timeout := errors.Is(err, os.ErrDeadlineExceeded)
+	if !timeout && !isInterfaceGone(err) {
 		return false // Transient error, don't remove
 	}
 
 	m.mu.Lock()
 	defer m.mu.Unlock()
+
+	// a single timed out write only drops the packet, back off after repeated timeouts
+	if timeout {
+		if m.timeouts[ifIndex]++; m.timeouts[ifIndex] < maxWriteTimeouts {
+			return false
+		}
+	}
+	delete(m.timeouts, ifIndex)
 
 	// Get name from active map (if still present)
 	name := m.active[ifIndex]
@@ -224,6 +240,14 @@ func (m *InterfaceManager) Activate(iface net.Interface) {
 
 	m.active[iface.Index] = iface.Name
 	delete(m.failures, iface.Name) // Clear failure history on success
+}
+
+// MarkSent resets the timed out write count of an interface after a successful write.
+func (m *InterfaceManager) MarkSent(ifIndex int) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	delete(m.timeouts, ifIndex)
 }
 
 // SetBackoff marks an interface as temporarily failed (e.g., JoinGroup failed).

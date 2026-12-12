@@ -2,6 +2,7 @@ package zeroconf
 
 import (
 	"net"
+	"os"
 	"sort"
 	"sync"
 	"syscall"
@@ -123,6 +124,49 @@ func TestInterfaceManager_MarkFailed_TransientError_KeepsInterface(t *testing.T)
 	indices := mgr.ActiveIndices()
 	if len(indices) != 1 {
 		t.Errorf("expected interface to remain active, got %d active", len(indices))
+	}
+}
+
+func TestInterfaceManager_MarkFailed_WriteTimeout_BacksOffAfterRepeated(t *testing.T) {
+	mgr := NewInterfaceManager([]net.Interface{mockInterface(1, "eth0")}, nil)
+	err := &net.OpError{Op: "write", Net: "udp", Err: os.ErrDeadlineExceeded}
+
+	// single timeouts only drop the packet
+	for i := 1; i < maxWriteTimeouts; i++ {
+		if mgr.MarkFailed(1, err) {
+			t.Fatalf("timeout %d: expected interface to stay active", i)
+		}
+	}
+	if len(mgr.ActiveIndices()) != 1 {
+		t.Fatal("expected interface to remain active before the limit")
+	}
+
+	if !mgr.MarkFailed(1, err) {
+		t.Fatal("expected interface to back off after repeated timeouts")
+	}
+	if len(mgr.ActiveIndices()) != 0 {
+		t.Error("expected interface to be removed")
+	}
+	if mgr.failures["eth0"] == nil {
+		t.Error("expected backoff to be set")
+	}
+}
+
+func TestInterfaceManager_MarkSent_ResetsWriteTimeouts(t *testing.T) {
+	mgr := NewInterfaceManager([]net.Interface{mockInterface(1, "eth0")}, nil)
+	err := &net.OpError{Op: "write", Net: "udp", Err: os.ErrDeadlineExceeded}
+
+	for i := 1; i < maxWriteTimeouts; i++ {
+		mgr.MarkFailed(1, err)
+	}
+	mgr.MarkSent(1)
+
+	// count starts over, the next timeout must not back off
+	if mgr.MarkFailed(1, err) {
+		t.Error("expected successful write to reset the timeout count")
+	}
+	if len(mgr.ActiveIndices()) != 1 {
+		t.Error("expected interface to remain active")
 	}
 }
 

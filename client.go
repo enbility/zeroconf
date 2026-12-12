@@ -527,6 +527,8 @@ func (c *Client) sendQuery(msg *dns.Msg) error {
 		for _, idx := range c.ipv4Mgr.ActiveIndices() {
 			if _, err := c.ipv4conn.WriteTo(buf, idx, ipv4Addr); err != nil {
 				c.ipv4Mgr.MarkFailed(idx, err)
+			} else {
+				c.ipv4Mgr.MarkSent(idx)
 			}
 		}
 	}
@@ -536,6 +538,8 @@ func (c *Client) sendQuery(msg *dns.Msg) error {
 		for _, idx := range c.ipv6Mgr.ActiveIndices() {
 			if _, err := c.ipv6conn.WriteTo(buf, idx, ipv6Addr); err != nil {
 				c.ipv6Mgr.MarkFailed(idx, err)
+			} else {
+				c.ipv6Mgr.MarkSent(idx)
 			}
 		}
 	}
