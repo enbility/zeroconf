@@ -287,7 +287,7 @@ func (c *Client) mainloop(ctx context.Context, params *lookupParams) {
 					}
 					if _, ok := entries[rr.Ptr]; !ok {
 						entries[rr.Ptr] = newServiceEntry(
-							trimDot(strings.ReplaceAll(rr.Ptr, rr.Hdr.Name, "")),
+							unescapeLabel(strings.TrimSuffix(rr.Ptr, "."+rr.Hdr.Name)),
 							params.Service,
 							params.Domain)
 					}
@@ -300,7 +300,7 @@ func (c *Client) mainloop(ctx context.Context, params *lookupParams) {
 					}
 					if _, ok := entries[rr.Hdr.Name]; !ok {
 						entries[rr.Hdr.Name] = newServiceEntry(
-							trimDot(strings.Replace(rr.Hdr.Name, params.ServiceName(), "", 1)),
+							unescapeLabel(strings.TrimSuffix(rr.Hdr.Name, "."+params.ServiceName())),
 							params.Service,
 							params.Domain)
 					}
@@ -315,7 +315,7 @@ func (c *Client) mainloop(ctx context.Context, params *lookupParams) {
 					}
 					if _, ok := entries[rr.Hdr.Name]; !ok {
 						entries[rr.Hdr.Name] = newServiceEntry(
-							trimDot(strings.Replace(rr.Hdr.Name, params.ServiceName(), "", 1)),
+							unescapeLabel(strings.TrimSuffix(rr.Hdr.Name, "."+params.ServiceName())),
 							params.Service,
 							params.Domain)
 					}
@@ -494,7 +494,7 @@ func (c *Client) query(params *lookupParams) error {
 	// send the query
 	m := new(dns.Msg)
 	if params.Instance != "" { // service instance name lookup
-		serviceInstanceName = fmt.Sprintf("%s.%s", params.Instance, serviceName)
+		serviceInstanceName = params.ServiceInstanceName()
 		m.Question = []dns.Question{
 			{Name: serviceInstanceName, Qtype: dns.TypeSRV, Qclass: dns.ClassINET},
 			{Name: serviceInstanceName, Qtype: dns.TypeTXT, Qclass: dns.ClassINET},

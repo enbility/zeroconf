@@ -53,7 +53,7 @@ func newServiceRecord(instance, service string, domain string) *ServiceRecord {
 
 	// Cache service instance name
 	if instance != "" {
-		s.serviceInstanceName = fmt.Sprintf("%s.%s", trimDot(s.Instance), s.ServiceName())
+		s.serviceInstanceName = fmt.Sprintf("%s.%s", escapeLabel(s.Instance), s.ServiceName())
 	}
 
 	// Cache service type name domain
