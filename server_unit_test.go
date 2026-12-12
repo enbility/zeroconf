@@ -591,7 +591,7 @@ func TestServer_HandleQuestion(t *testing.T) {
 
 	t.Run("subtype query", func(t *testing.T) {
 		s := createTestServer()
-		s.service.Subtypes = []string{"_printer"}
+		s.service.ServiceRecord = *newServiceRecord("myservice", "_http._tcp,_printer", "local")
 		resp := &dns.Msg{}
 		query := &dns.Msg{}
 		subtypeName := "_printer._sub." + s.service.ServiceName()
@@ -601,8 +601,8 @@ func TestServer_HandleQuestion(t *testing.T) {
 		if err != nil {
 			t.Errorf("handleQuestion failed: %v", err)
 		}
-		if len(resp.Answer) == 0 {
-			t.Error("Expected answers for subtype query")
+		if len(resp.Answer) != 1 || resp.Answer[0].Header().Name != subtypeName {
+			t.Errorf("Expected one PTR answer named %s, got %v", subtypeName, resp.Answer)
 		}
 	})
 

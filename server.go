@@ -439,9 +439,10 @@ func (s *Server) handleQuestion(q dns.Question, resp *dns.Msg, query *dns.Msg, i
 	default:
 		// handle matching subtype query
 		for _, subtype := range s.service.Subtypes {
-			subtype = fmt.Sprintf("%s._sub.%s", subtype, s.service.ServiceName())
 			if q.Name == subtype {
 				s.composeBrowsingAnswers(resp, ifIndex)
+				// RFC 6763 7.1: the PTR answering a subtype query carries the subtype name
+				resp.Answer[len(resp.Answer)-1].Header().Name = subtype
 				if isKnownAnswer(resp, query) {
 					resp.Answer = nil
 				}
