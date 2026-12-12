@@ -347,7 +347,7 @@ func (c *Client) mainloop(ctx context.Context, params *lookupParams) {
 				if !e.Expiry.After(now) {
 					delete(entries, k)
 					if se, ok := sentEntries[k]; ok {
-						params.Removed <- se
+						send(ctx, params.Removed, se)
 						delete(sentEntries, k)
 					}
 					continue
@@ -378,13 +378,21 @@ func (c *Client) mainloop(ctx context.Context, params *lookupParams) {
 				// Submit entry to subscriber and cache it.
 				// This is also a point to possibly stop probing actively for a
 				// service entry.
-				params.Entries <- e
+				send(ctx, params.Entries, e)
 				sentEntries[k] = e
 				if !params.isBrowsing {
 					params.disableProbing()
 				}
 			}
 		}
+	}
+}
+
+// send delivers e unless ctx is done, so an unread channel cannot block shutdown.
+func send(ctx context.Context, ch chan<- *ServiceEntry, e *ServiceEntry) {
+	select {
+	case ch <- e:
+	case <-ctx.Done():
 	}
 }
 

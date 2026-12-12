@@ -850,3 +850,69 @@ func TestLookup_WithMockConnections(t *testing.T) {
 		t.Errorf("Lookup returned unexpected error: %v", lookupErr)
 	}
 }
+
+// TestBrowse_UnreadRemovedDoesNotBlockCancel checks that a goodbye for a sent
+// entry does not block the client once the context is cancelled.
+func TestBrowse_UnreadRemovedDoesNotBlockCancel(t *testing.T) {
+	instanceName := "myservice._http._tcp.local."
+	hostName := "myhost.local."
+	response := createMockDNSResponse(instanceName, hostName, 8080, net.ParseIP("192.168.1.100"))
+
+	goodbye := new(dns.Msg)
+	goodbye.Response = true
+	goodbye.Answer = append(goodbye.Answer, &dns.SRV{
+		Hdr:    dns.RR_Header{Name: instanceName, Rrtype: dns.TypeSRV, Class: dns.ClassINET, Ttl: 0},
+		Port:   8080,
+		Target: hostName,
+	})
+	goodbyeData, _ := goodbye.Pack()
+
+	mockIPv4 := mocks.NewMockPacketConn(t)
+	factory := mocks.NewMockConnectionFactory(t)
+	factory.EXPECT().CreateIPv4Conn(mock.Anything).Return(mockIPv4, nil).Once()
+	mockIPv4.EXPECT().WriteTo(mock.Anything, mock.Anything, mock.Anything).Return(0, nil).Maybe()
+	mockIPv4.EXPECT().Close().Return(nil).Maybe()
+
+	packets := [][]byte{response, goodbyeData}
+	var mu sync.Mutex
+	mockIPv4.EXPECT().ReadFrom(mock.Anything).RunAndReturn(func(b []byte) (int, int, net.Addr, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if len(packets) == 0 {
+			return 0, 0, nil, errors.New("closed")
+		}
+		n := copy(b, packets[0])
+		packets = packets[1:]
+		return n, 1, &net.UDPAddr{IP: net.ParseIP("192.168.1.100"), Port: 5353}, nil
+	}).Maybe()
+
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+
+	entries := make(chan *ServiceEntry, 1)
+	removed := make(chan *ServiceEntry) // never read
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = Browse(ctx, "_http._tcp", "local", entries, removed,
+			WithClientConnFactory(factory),
+			SelectIPTraffic(IPv4))
+	}()
+
+	select {
+	case <-entries:
+	case <-time.After(2 * time.Second):
+		t.Fatal("no entry received")
+	}
+
+	// let the goodbye reach the blocked removed send before cancelling
+	time.Sleep(100 * time.Millisecond)
+	cancel()
+
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("Browse did not return after cancel")
+	}
+}
