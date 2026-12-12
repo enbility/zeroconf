@@ -850,3 +850,65 @@ func TestLookup_WithMockConnections(t *testing.T) {
 		t.Errorf("Lookup returned unexpected error: %v", lookupErr)
 	}
 }
+
+// TestBrowse_TXTOnlyUpdate checks that a packet carrying only a new TXT record
+// updates the already sent entry.
+func TestBrowse_TXTOnlyUpdate(t *testing.T) {
+	instanceName := "myservice._http._tcp.local."
+	hostName := "myhost.local."
+	response := createMockDNSResponse(instanceName, hostName, 8080, net.ParseIP("192.168.1.100"))
+
+	update := new(dns.Msg)
+	update.Response = true
+	update.Answer = append(update.Answer, &dns.TXT{
+		Hdr: dns.RR_Header{Name: instanceName, Rrtype: dns.TypeTXT, Class: dns.ClassINET, Ttl: 120},
+		Txt: []string{"key=new"},
+	})
+	updateData, _ := update.Pack()
+
+	mockIPv4 := mocks.NewMockPacketConn(t)
+	factory := mocks.NewMockConnectionFactory(t)
+	factory.EXPECT().CreateIPv4Conn(mock.Anything).Return(mockIPv4, nil).Once()
+	mockIPv4.EXPECT().WriteTo(mock.Anything, mock.Anything, mock.Anything).Return(0, nil).Maybe()
+	mockIPv4.EXPECT().Close().Return(nil).Maybe()
+
+	packets := [][]byte{response, updateData}
+	var mu sync.Mutex
+	mockIPv4.EXPECT().ReadFrom(mock.Anything).RunAndReturn(func(b []byte) (int, int, net.Addr, error) {
+		mu.Lock()
+		defer mu.Unlock()
+		if len(packets) == 0 {
+			return 0, 0, nil, errors.New("closed")
+		}
+		n := copy(b, packets[0])
+		packets = packets[1:]
+		return n, 1, &net.UDPAddr{IP: net.ParseIP("192.168.1.100"), Port: 5353}, nil
+	}).Maybe()
+
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+
+	entries := make(chan *ServiceEntry, 2)
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		_ = Browse(ctx, "_http._tcp", "local", entries, make(chan *ServiceEntry, 1),
+			WithClientConnFactory(factory),
+			SelectIPTraffic(IPv4))
+	}()
+	defer func() { cancel(); <-done }()
+
+	for _, want := range []string{"key=value", "key=new"} {
+		select {
+		case e := <-entries:
+			if len(e.Text) != 1 || e.Text[0] != want {
+				t.Fatalf("expected text %q, got %v", want, e.Text)
+			}
+			if e.HostName != hostName || e.Port != 8080 || len(e.AddrIPv4) != 1 {
+				t.Fatalf("incomplete entry: %+v", e)
+			}
+		case <-ctx.Done():
+			t.Fatalf("no entry with text %q", want)
+		}
+	}
+}

@@ -354,6 +354,17 @@ func (c *Client) mainloop(ctx context.Context, params *lookupParams) {
 				}
 
 				if se, ok := sentEntries[k]; ok {
+					// RFC 6762 8.4: updates may carry only the changed records
+					if e.HostName == "" {
+						e.HostName, e.Port = se.HostName, se.Port
+					}
+					if e.Text == nil {
+						e.Text = se.Text
+					}
+					if len(e.AddrIPv4) == 0 && len(e.AddrIPv6) == 0 && e.HostName == se.HostName {
+						e.AddrIPv4, e.AddrIPv6 = se.AddrIPv4, se.AddrIPv6
+					}
+
 					// only resend if a value differes from the previously sent item
 					if e.HostName == se.HostName &&
 						e.Port == se.Port &&
