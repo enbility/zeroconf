@@ -197,6 +197,8 @@ type Server struct {
 	refCount       sync.WaitGroup
 	isShutdown     bool
 	ttl            uint32
+
+	textMu sync.RWMutex // guards service.Text, which SetText replaces while recvLoop reads it
 }
 
 // Constructs server structure
@@ -272,8 +274,16 @@ func (s *Server) start() {
 
 // SetText updates and announces the TXT records
 func (s *Server) SetText(text []string) {
+	s.textMu.Lock()
 	s.service.Text = text
+	s.textMu.Unlock()
 	s.announceText()
+}
+
+func (s *Server) text() []string {
+	s.textMu.RLock()
+	defer s.textMu.RUnlock()
+	return s.service.Text
 }
 
 // Shutdown closes all udp connections and unregisters the service
@@ -472,7 +482,7 @@ func (s *Server) composeBrowsingAnswers(resp *dns.Msg, ifIndex int) {
 			Class:  dns.ClassINET,
 			Ttl:    s.ttl,
 		},
-		Txt: s.service.Text,
+		Txt: s.text(),
 	}
 	srv := &dns.SRV{
 		Hdr: dns.RR_Header{
@@ -525,7 +535,7 @@ func (s *Server) composeLookupAnswers(resp *dns.Msg, ttl uint32, ifIndex int, fl
 			Class:  dns.ClassINET | qClassCacheFlush,
 			Ttl:    ttl,
 		},
-		Txt: s.service.Text,
+		Txt: s.text(),
 	}
 	dnssd := &dns.PTR{
 		Hdr: dns.RR_Header{
@@ -603,7 +613,7 @@ func (s *Server) probe() {
 			Class:  dns.ClassINET,
 			Ttl:    s.ttl,
 		},
-		Txt: s.service.Text,
+		Txt: s.text(),
 	}
 	q.Ns = []dns.RR{srv, txt}
 
@@ -675,7 +685,7 @@ func (s *Server) announceText() {
 			Class:  dns.ClassINET | qClassCacheFlush,
 			Ttl:    s.ttl,
 		},
-		Txt: s.service.Text,
+		Txt: s.text(),
 	}
 
 	resp.Answer = []dns.RR{txt}
