@@ -589,6 +589,24 @@ func TestServer_HandleQuestion(t *testing.T) {
 		}
 	})
 
+	t.Run("host name query", func(t *testing.T) {
+		s := createTestServer()
+		s.service.AddrIPv4 = []net.IP{net.ParseIP("192.168.1.1")}
+		s.service.AddrIPv6 = []net.IP{net.ParseIP("fe80::1")}
+		resp := &dns.Msg{}
+		q := dns.Question{Name: s.service.HostName, Qtype: dns.TypeAAAA}
+
+		if err := s.handleQuestion(q, resp, &dns.Msg{}, 1); err != nil {
+			t.Fatalf("handleQuestion failed: %v", err)
+		}
+		if len(resp.Answer) != 1 || resp.Answer[0].Header().Rrtype != dns.TypeAAAA {
+			t.Errorf("Expected one AAAA answer, got %v", resp.Answer)
+		}
+		if len(resp.Extra) != 1 || resp.Extra[0].Header().Rrtype != dns.TypeA {
+			t.Errorf("Expected one additional A record, got %v", resp.Extra)
+		}
+	})
+
 	t.Run("subtype query", func(t *testing.T) {
 		s := createTestServer()
 		s.service.Subtypes = []string{"_printer"}

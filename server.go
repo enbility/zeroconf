@@ -436,6 +436,16 @@ func (s *Server) handleQuestion(q dns.Question, resp *dns.Msg, query *dns.Msg, i
 
 	case s.service.ServiceInstanceName():
 		s.composeLookupAnswers(resp, s.ttl, ifIndex, false)
+
+	case s.service.HostName:
+		// RFC 6762 6.2: the other address type goes into the additional section
+		for _, rr := range s.appendAddrs(nil, s.ttl, ifIndex, false) {
+			if q.Qtype == dns.TypeANY || q.Qtype == rr.Header().Rrtype {
+				resp.Answer = append(resp.Answer, rr)
+			} else if q.Qtype == dns.TypeA || q.Qtype == dns.TypeAAAA {
+				resp.Extra = append(resp.Extra, rr)
+			}
+		}
 	default:
 		// handle matching subtype query
 		for _, subtype := range s.service.Subtypes {
